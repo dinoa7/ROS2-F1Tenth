@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+import sys
+
+from f1tenth_bringup.pure_pursuit_benchmark import main
+
+sys.exit(main())

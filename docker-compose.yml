@@ -1,0 +1,52 @@
+# F1TENTH racing stack.
+#
+#   docker compose run --rm test        build, then run every test headless
+#   docker compose up sim novnc         simulator with RViz at http://localhost:8080/vnc.html
+#   docker compose run --rm benchmark   Python vs C++ pure pursuit latency
+services:
+  # Headless: unit tests, parity test and the closed-loop simulator tests.
+  test:
+    image: f1tenth-stack:headless
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: headless
+    command: /run_tests.sh
+
+  benchmark:
+    image: f1tenth-stack:headless
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: headless
+    command: ros2 run f1tenth_bringup pure_pursuit_benchmark
+
+  # Simulator with RViz, viewed in a browser through noVNC. Open a shell with
+  #   docker compose exec sim bash
+  # and start a controller, e.g.
+  #   ros2 launch f1tenth_bringup race_launch.py controller:=gap_follow sim:=gui
+  sim:
+    image: f1tenth-stack:desktop
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: desktop
+    environment:
+      - DISPLAY=novnc:0.0
+    networks:
+      - x11
+    stdin_open: true
+    tty: true
+
+  novnc:
+    image: theasp/novnc:latest
+    environment:
+      - DISPLAY_WIDTH=1728
+      - DISPLAY_HEIGHT=972
+    ports:
+      - "8080:8080"
+    networks:
+      - x11
+
+networks:
+  x11:

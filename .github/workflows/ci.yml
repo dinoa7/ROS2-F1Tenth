@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Plain colcon build and test on a stock ROS 2 Humble image: C++ unit tests
+  # (gtest), the Python vs C++ parity test and the linters. The simulator is
+  # not installed here, so the closed-loop tests report as skipped.
+  colcon:
+    name: colcon build + unit tests
+    runs-on: ubuntu-22.04
+    container: ros:humble
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ws/src/f1tenth_stack
+      - name: Install dependencies
+        working-directory: ws
+        run: |
+          apt-get update
+          rosdep update --rosdistro humble
+          rosdep install --from-paths src --ignore-src -y --rosdistro humble
+      - name: Build
+        working-directory: ws
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
+      - name: Test
+        working-directory: ws
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon test --event-handlers console_direct+ --return-code-on-test-failure
+      - name: Test results
+        if: always()
+        working-directory: ws
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon test-result --verbose
+
+  # Builds the Docker image and runs everything inside it, including the
+  # closed-loop tests where each controller drives the f1tenth_gym simulator.
+  simulator:
+    name: Docker + simulator tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build headless image
+        run: docker compose build test
+      - name: Run all tests in the simulator image
+        run: docker compose run --rm test
+      - name: Python vs C++ latency benchmark
+        run: docker compose run --rm benchmark
+      - name: Build desktop (RViz) image
+        run: docker compose build sim

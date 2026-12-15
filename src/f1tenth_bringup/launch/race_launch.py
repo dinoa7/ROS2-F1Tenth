@@ -1,0 +1,138 @@
+"""One entry point for the whole stack.
+
+    ros2 launch f1tenth_bringup race_launch.py controller:=gap_follow sim:=headless
+    ros2 launch f1tenth_bringup race_launch.py controller:=pure_pursuit_cpp sim:=gui aeb:=true
+    ros2 launch f1tenth_bringup race_launch.py controller:=wall_follow \
+        odom_topic:=/odom                                   # on the car, no simulator
+
+controller: gap_follow | wall_follow | pure_pursuit | pure_pursuit_cpp | none
+sim:        none | headless | gui
+
+With aeb:=true the controller publishes to /drive_raw and the AEB node sits
+between it and /drive.
+"""
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+CONTROLLERS = ('gap_follow', 'wall_follow', 'pure_pursuit', 'pure_pursuit_cpp', 'none')
+SIMS = ('none', 'headless', 'gui')
+
+
+def _as_bool(text):
+    return text.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _setup(context):
+    share = get_package_share_directory('f1tenth_bringup')
+    controller = LaunchConfiguration('controller').perform(context)
+    sim = LaunchConfiguration('sim').perform(context)
+    aeb = _as_bool(LaunchConfiguration('aeb').perform(context))
+    params_file = LaunchConfiguration('params_file').perform(context)
+    odom_topic = LaunchConfiguration('odom_topic').perform(context)
+    scan_topic = LaunchConfiguration('scan_topic').perform(context)
+    waypoints_path = LaunchConfiguration('waypoints_path').perform(context)
+
+    if controller not in CONTROLLERS:
+        raise RuntimeError(f"controller must be one of {CONTROLLERS}, got '{controller}'")
+    if sim not in SIMS:
+        raise RuntimeError(f"sim must be one of {SIMS}, got '{sim}'")
+
+    # With AEB in the loop the controller talks to the gate, not to the car.
+    drive_out = '/drive_raw' if aeb else '/drive'
+    actions = []
+
+    if sim == 'headless':
+        actions.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                os.path.join(share, 'launch', 'sim_headless_launch.py')),
+            launch_arguments={
+                'map_path': LaunchConfiguration('map_path'),
+                'sx': LaunchConfiguration('sx'),
+                'sy': LaunchConfiguration('sy'),
+                'stheta': LaunchConfiguration('stheta'),
+            }.items()))
+    elif sim == 'gui':
+        # Upstream launch: bridge + RViz + map server, configured by its own sim.yaml.
+        actions.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(
+                get_package_share_directory('f1tenth_gym_ros'),
+                'launch', 'gym_bridge_launch.py'))))
+
+    if controller == 'gap_follow':
+        actions.append(Node(
+            package='f1tenth_gap_follow', executable='gap_follow_node',
+            name='gap_follow_node', output='screen',
+            parameters=[params_file, {'scan_topic': scan_topic, 'drive_topic': drive_out}]))
+    elif controller == 'wall_follow':
+        actions.append(Node(
+            package='f1tenth_wall_follow', executable='wall_follow_node',
+            name='wall_follow_node', output='screen',
+            parameters=[params_file, {'scan_topic': scan_topic, 'drive_topic': drive_out}]))
+    elif controller in ('pure_pursuit', 'pure_pursuit_cpp'):
+        package, executable = {
+            'pure_pursuit': ('pure_pursuit', 'pure_pursuit_exe'),
+            'pure_pursuit_cpp': ('pure_pursuit_cpp', 'pure_pursuit_cpp_exe'),
+        }[controller]
+        actions.append(Node(
+            package=package, executable=executable,
+            name='pure_pursuit_node', output='screen',
+            parameters=[params_file, {
+                'waypoints_path': waypoints_path,
+                'odom_topic': odom_topic,
+                'show_wp': 1 if sim == 'gui' else 0,
+            }],
+            # Both nodes publish on the relative topic "drive".
+            remappings=[('drive', drive_out)]))
+
+    if aeb:
+        actions.append(Node(
+            package='f1tenth_aeb', executable='aeb_node',
+            name='aeb_node', output='screen',
+            parameters=[params_file, {
+                'scan_topic': scan_topic,
+                'odom_topic': odom_topic,
+                'drive_in_topic': '/drive_raw',
+                'drive_topic': '/drive',
+                'latch': _as_bool(LaunchConfiguration('aeb_latch').perform(context)),
+            }]))
+    return actions
+
+
+def generate_launch_description():
+    share = get_package_share_directory('f1tenth_bringup')
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            'controller', default_value='gap_follow',
+            description=' | '.join(CONTROLLERS)),
+        DeclareLaunchArgument('sim', default_value='none', description=' | '.join(SIMS)),
+        DeclareLaunchArgument(
+            'aeb', default_value='false',
+            description='put automatic emergency braking between the controller and /drive'),
+        DeclareLaunchArgument(
+            'aeb_latch', default_value='true',
+            description='hold the brake until /aeb_node/reset is called'),
+        DeclareLaunchArgument(
+            'params_file', default_value=os.path.join(share, 'config', 'controllers.yaml'),
+            description='controller parameters'),
+        DeclareLaunchArgument(
+            'waypoints_path',
+            default_value=os.path.join(share, 'config', 'levine_waypoints.csv'),
+            description='waypoints for pure pursuit, rows of (map y, map x)'),
+        DeclareLaunchArgument(
+            'odom_topic', default_value='/ego_racecar/odom',
+            description='odometry topic (simulator default; /pf/pose/odom on the car)'),
+        DeclareLaunchArgument('scan_topic', default_value='/scan', description='LaserScan topic'),
+        DeclareLaunchArgument(
+            'map_path', default_value='/sim_ws/src/f1tenth_gym_ros/maps/levine',
+            description='sim:=headless only: map image path without extension'),
+        DeclareLaunchArgument('sx', default_value='0.0', description='sim start x (m)'),
+        DeclareLaunchArgument('sy', default_value='0.0', description='sim start y (m)'),
+        DeclareLaunchArgument('stheta', default_value='0.0', description='sim start yaw (rad)'),
+        OpaqueFunction(function=_setup),
+    ])

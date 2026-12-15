@@ -67,3 +67,28 @@ raceline_follower_node:
     max_speed_lead: 1.2
     rejoin_distance: 0.35
     rejoin_speed: 2.0
+
+# Head-to-head racing (package f1tenth_overtake): the racing line follower
+# above plus the rules for following and passing another car.
+overtake_node:
+  ros__parameters:
+    min_lookahead: 0.8
+    max_lookahead: 3.0
+    lookahead_gain: 0.15
+    understeer_gradient: 0.0028
+    speed_scale: 1.0
+    speed_preview: 0.15
+    max_speed_lead: 1.2
+    rejoin_distance: 0.35
+    rejoin_speed: 2.0
+    detect_distance: 15.0
+    follow_gap: 2.5
+    follow_gain: 1.0
+    side_gap: 0.55
+    wall_margin: 0.5
+    clear_ahead: 3.0
+    pass_start_speed: 0.95
+    min_closing_speed: 1.0
+    straight_safety: 1.2
+    offset_rate: 0.6
+    pass_speed_scale: 1.0

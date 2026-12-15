@@ -62,7 +62,8 @@ struct Command
   double speed{0.0};
   std::size_t nearest_index{0};
   std::size_t target_index{0};
-  double cross_track_error{0.0};  // m, distance from the car to the nearest line point
+  double cross_track_error{0.0};  // m, distance from the car to the line it is asked to drive
+  double lateral{0.0};            // m, signed: car is this far left (+) of the racing line
   double lookahead{0.0};
 };
 
@@ -134,35 +135,96 @@ public:
     if (line_.size() < 3) {
       throw std::invalid_argument("racing line needs at least 3 points");
     }
-    // spacing_[i] is the distance from point i to point i + 1 (closed loop).
+    // spacing_[i] is the distance from point i to point i + 1 (closed loop),
+    // arc_[i] the distance from point 0 to point i.
     spacing_.resize(line_.size());
+    arc_.resize(line_.size());
+    double total = 0.0;
     for (std::size_t i = 0; i < line_.size(); ++i) {
       const auto & a = line_[i];
       const auto & b = line_[(i + 1) % line_.size()];
       spacing_[i] = std::hypot(b.x - a.x, b.y - a.y);
+      arc_[i] = total;
+      total += spacing_[i];
     }
   }
 
   const std::vector<LinePoint> & line() const {return line_;}
   const TrackerConfig & config() const {return config_;}
 
+  // Unit vector pointing left of the direction of travel at point i.
+  void left_normal(std::size_t i, double & nx, double & ny) const
+  {
+    const auto & before = line_[(i + line_.size() - 1) % line_.size()];
+    const auto & after = line_[(i + 1) % line_.size()];
+    const double tx = after.x - before.x;
+    const double ty = after.y - before.y;
+    const double length = std::max(std::hypot(tx, ty), 1e-9);
+    nx = -ty / length;
+    ny = tx / length;
+  }
+
+  // Distance along the line from point 0 to point i.
+  double arc_length(std::size_t i) const {return arc_[i];}
+  double length() const {return arc_.back() + spacing_.back();}
+
+  // Index of the line point nearest to (x, y), searching the whole line.
+  std::size_t nearest_index(double x, double y) const
+  {
+    std::size_t best = 0;
+    double best_squared = std::numeric_limits<double>::max();
+    for (std::size_t i = 0; i < line_.size(); ++i) {
+      const double dx = line_[i].x - x;
+      const double dy = line_[i].y - y;
+      const double d = dx * dx + dy * dy;
+      if (d < best_squared) {
+        best_squared = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  // How far left (+) or right (-) of the line the point (x, y) is, measured at point i.
+  double lateral_offset(std::size_t i, double x, double y) const
+  {
+    double nx, ny;
+    left_normal(i, nx, ny);
+    return (x - line_[i].x) * nx + (y - line_[i].y) * ny;
+  }
+
   // Pose in the line's frame, yaw in radians, measured forward speed in m/s.
-  Command update(double x, double y, double yaw, double measured_speed)
+  // `offset` asks the car to drive that far to the left (+) of the line
+  // instead of on it: a parallel line, used for overtaking.
+  Command update(double x, double y, double yaw, double measured_speed, double offset = 0.0)
   {
     Command command;
-    command.nearest_index = locate(x, y, command.cross_track_error);
+    double distance = 0.0;
+    command.nearest_index = locate(x, y, distance);
+    command.lateral = lateral_offset(command.nearest_index, x, y);
+    command.cross_track_error = offset == 0.0 ? distance : std::abs(command.lateral - offset);
 
     const double speed_now = std::max(0.0, measured_speed);
     command.lookahead = std::clamp(
       config_.min_lookahead + config_.lookahead_gain * speed_now,
       config_.min_lookahead, config_.max_lookahead);
 
-    // First point along the line that is at least one lookahead away from the car.
+    // First point along the (offset) line that is at least one lookahead away from the car.
     std::size_t target = command.nearest_index;
     double target_distance = 0.0;
+    double target_x = x;
+    double target_y = y;
     for (std::size_t step = 0; step < line_.size(); ++step) {
       target = (command.nearest_index + step) % line_.size();
-      target_distance = std::hypot(line_[target].x - x, line_[target].y - y);
+      target_x = line_[target].x;
+      target_y = line_[target].y;
+      if (offset != 0.0) {
+        double nx, ny;
+        left_normal(target, nx, ny);
+        target_x += offset * nx;
+        target_y += offset * ny;
+      }
+      target_distance = std::hypot(target_x - x, target_y - y);
       if (target_distance >= command.lookahead) {
         break;
       }
@@ -170,8 +232,8 @@ public:
     command.target_index = target;
 
     // Target in the car's frame: forward is +x, left is +y.
-    const double dx = line_[target].x - x;
-    const double dy = line_[target].y - y;
+    const double dx = target_x - x;
+    const double dy = target_y - y;
     const double lateral = -std::sin(yaw) * dx + std::cos(yaw) * dy;
     const double chord_squared = std::max(target_distance * target_distance, 1e-6);
     // Pure pursuit: curvature of the arc through the target is 2 * lateral / chord^2.
@@ -248,6 +310,7 @@ private:
   TrackerConfig config_;
   std::vector<LinePoint> line_;
   std::vector<double> spacing_;
+  std::vector<double> arc_;
   bool located_{false};
   std::size_t last_index_{0};
 };

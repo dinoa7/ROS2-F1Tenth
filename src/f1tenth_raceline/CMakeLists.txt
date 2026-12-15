@@ -38,4 +38,5 @@ if(BUILD_TESTING)
   ament_add_pytest_test(raceline_python test/test_raceline.py TIMEOUT 300)
 endif()
 
+ament_export_include_directories(include)
 ament_package()

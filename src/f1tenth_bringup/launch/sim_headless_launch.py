@@ -27,6 +27,12 @@ def generate_launch_description():
         DeclareLaunchArgument('sx', default_value='0.0', description='start x (m)'),
         DeclareLaunchArgument('sy', default_value='0.0', description='start y (m)'),
         DeclareLaunchArgument('stheta', default_value='0.0', description='start yaw (rad)'),
+        DeclareLaunchArgument(
+            'num_agent', default_value='1', description='2 adds a second car (the opponent)'),
+        DeclareLaunchArgument('sx1', default_value='2.0', description='opponent start x (m)'),
+        DeclareLaunchArgument('sy1', default_value='0.5', description='opponent start y (m)'),
+        DeclareLaunchArgument(
+            'stheta1', default_value='0.0', description='opponent start yaw (rad)'),
         Node(
             package='f1tenth_gym_ros',
             executable='gym_bridge',
@@ -37,6 +43,10 @@ def generate_launch_description():
                 'sx': ParameterValue(LaunchConfiguration('sx'), value_type=float),
                 'sy': ParameterValue(LaunchConfiguration('sy'), value_type=float),
                 'stheta': ParameterValue(LaunchConfiguration('stheta'), value_type=float),
+                'num_agent': ParameterValue(LaunchConfiguration('num_agent'), value_type=int),
+                'sx1': ParameterValue(LaunchConfiguration('sx1'), value_type=float),
+                'sy1': ParameterValue(LaunchConfiguration('sy1'), value_type=float),
+                'stheta1': ParameterValue(LaunchConfiguration('stheta1'), value_type=float),
             }],
         ),
     ])

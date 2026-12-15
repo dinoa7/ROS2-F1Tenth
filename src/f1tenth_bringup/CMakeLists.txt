@@ -22,6 +22,8 @@ if(BUILD_TESTING)
   ament_add_pytest_test(sim_raceline test/test_sim_raceline.py TIMEOUT 600)
   # Two laps of Spielberg with the PPO driver through ROS, about two minutes.
   ament_add_pytest_test(sim_ppo test/test_sim_ppo.py TIMEOUT 400)
+  # Two cars: an overtake, and a control run that ends in contact.
+  ament_add_pytest_test(sim_overtake test/test_sim_overtake.py TIMEOUT 400)
 endif()
 
 ament_package()

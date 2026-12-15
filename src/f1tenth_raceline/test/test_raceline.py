@@ -304,7 +304,7 @@ def test_more_grip_means_a_shorter_lap(rectangle_line):
 
 def read_line(path):
     with open(path) as f:
-        assert f.readline().strip() == 'x,y,speed'
+        assert f.readline().strip() == 'x,y,speed,room_left,room_right'
         return np.loadtxt(f, delimiter=',')
 
 
@@ -320,7 +320,9 @@ def test_generate_writes_both_lines(tmp_path, capsys):
     assert Image.open(tmp_path / 'lines.png').size[0] > 100
     assert 'predicted_lap_time_s' in capsys.readouterr().out
     centre, line = read_line(out / 'centerline.csv'), read_line(out / 'raceline.csv')
-    assert centre.shape[1] == 3 and line.shape[1] == 3
+    assert centre.shape[1] == 5 and line.shape[1] == 5
+    # 2.4 m wide track: left room plus right room is the width (on the straights).
+    assert np.median(centre[:, 3] + centre[:, 4]) == pytest.approx(2.4, abs=0.1)
     assert lap_time(line[:, :2], line[:, 2]) < lap_time(centre[:, :2], centre[:, 2])
 
 

@@ -5,7 +5,9 @@
 A ROS 2 Humble workspace for a 1/10 scale autonomous race car: automatic
 emergency braking, wall following, follow-the-gap and pure pursuit, written in
 C++ with unit tests, plus a Docker simulator setup in which every controller is
-tested by actually driving laps.
+tested by actually driving laps. On top of that sits a racing line optimiser
+that turns a map into a minimum-curvature line with a speed profile, and laps
+the simulated Spielberg circuit 2.5 s faster than driving down the middle.
 
 <p>
   <img src="ros2.png" alt="The F1TENTH car on the class track" width="300">
@@ -33,6 +35,7 @@ rest as one tested workspace. The table below says exactly which is which.
 | `f1tenth_wall_follow` | PID wall following | C++ | Rebuilt in 2026 |
 | `f1tenth_gap_follow` | Follow-the-gap with disparity extension | C++ | Rebuilt in 2026 |
 | `pure_pursuit_cpp` | C++ port of `pure_pursuit`, same parameters and topics | C++ | New in 2026 |
+| `f1tenth_raceline` | Racing line optimiser and the node that drives the line | Python, C++ | New in 2026 |
 | `f1tenth_bringup` | Launch, tuning, simulator tests, benchmark | Python | New in 2026 |
 
 The rebuilt controllers are tuned and tested in the
@@ -68,12 +71,13 @@ ros2 launch f1tenth_bringup race_launch.py controller:=pure_pursuit_cpp sim:=gui
 
 | Argument | Values | Default |
 |---|---|---|
-| `controller` | `gap_follow`, `wall_follow`, `pure_pursuit`, `pure_pursuit_cpp`, `none` | `gap_follow` |
+| `controller` | `gap_follow`, `wall_follow`, `pure_pursuit`, `pure_pursuit_cpp`, `raceline`, `none` | `gap_follow` |
 | `sim` | `none` (real car), `headless`, `gui` | `none` |
 | `aeb` | `true` puts emergency braking between the controller and `/drive` | `false` |
 | `aeb_latch` | `true` holds the brake until `/aeb_node/reset` is called | `true` |
 | `params_file` | controller parameters | `f1tenth_bringup/config/controllers.yaml` |
 | `waypoints_path` | pure pursuit waypoints | Levine loop |
+| `raceline_path` | `controller:=raceline` only: CSV of x, y, speed | Spielberg racing line |
 | `odom_topic`, `scan_topic` | input topics | `/ego_racecar/odom`, `/scan` |
 
 Each controller also has its own launch file with every parameter exposed, for
@@ -90,7 +94,8 @@ example `ros2 launch f1tenth_gap_follow gap_follow_launch.py max_speed:=3.0`.
 ```
 
 All of the maths lives in header-only C++ with no ROS dependency
-(`ttc.hpp`, `wall_follow.hpp`, `gap_follow.hpp`, `pure_pursuit_core.hpp`). The
+(`ttc.hpp`, `wall_follow.hpp`, `gap_follow.hpp`, `pure_pursuit_core.hpp`,
+`raceline_tracker.hpp`). The
 nodes are thin wrappers that read parameters and move messages. That split is
 what makes the unit tests possible without a running ROS graph.
 
@@ -135,6 +140,65 @@ goal was identical behaviour, proven by test, not a rewrite.
 watching any controller drive a lap and optionally centres the line between the
 walls.
 
+## Racing line (`f1tenth_raceline`)
+
+<img src="spielberg_raceline.png" alt="Centerline and racing line on the Spielberg circuit" width="640">
+
+Grey is the centerline. The coloured line is the racing line, red where the
+car is slow and green where it is flat out.
+
+The controllers above follow walls, gaps or a recorded path. None of them
+decides where on the track the car should be. This package does, in three
+steps, all from the map alone:
+
+1. **Centerline.** Compute every free cell's distance to the nearest wall and
+   walk along the ridge of that field from the start pose until the loop
+   closes. This gives the middle of the track and the room on each side.
+2. **Minimum-curvature line.** Let every point slide sideways within the
+   track, keeping a margin from the walls (0.6 m by default: half the car plus
+   room for tracking error), and choose the offsets that minimise curvature.
+   Curvature is what limits cornering speed, so a straighter line is a faster
+   one. Linearised, this is a bounded least-squares problem, solved in two
+   stages that are explained at the top of
+   [`optimize.py`](src/f1tenth_raceline/f1tenth_raceline/optimize.py).
+3. **Speed profile.** For each point, the fastest speed that respects a
+   cornering limit (6 m/s² sideways), then a backward pass for braking
+   (6 m/s²) and a forward pass for traction (5 m/s²), capped at 8 m/s.
+
+The same follower (`raceline_follower_node`, C++) then drives either line. It
+is pure pursuit with a speed-dependent look-ahead, plus a correction for
+understeer and a rule that slows the car down if it is ever well off the line.
+
+Result on the Spielberg circuit, same follower, same vehicle limits:
+
+| | Centerline | Racing line |
+|---|---|---|
+| Length | 341.7 m | 340.5 m |
+| Tightest corner radius | 0.91 m | 2.06 m |
+| Slowest corner | 2.3 m/s | 3.5 m/s |
+| Predicted lap | 47.2 s | 45.3 s |
+| **Lap driven in the simulator** (flying lap) | **48.9 s** | **46.4 s** |
+| Closest the car's body came to a wall | 0.55 m | 0.21 m |
+
+The car is about a second slower than predicted on both lines because the
+simulated speed controller lags the profile, which the prediction ignores. The
+gap between the two lines is what the prediction said it would be.
+
+To build a line for another map:
+
+```bash
+ros2 run f1tenth_raceline generate_raceline \
+    --map /sim_ws/src/f1tenth_gym_ros/maps/Spielberg_map.yaml \
+    --start 0.0 0.0 0.276 --output-dir ./lines --plot ./lines/lines.png
+ros2 launch f1tenth_bringup race_launch.py controller:=raceline sim:=headless \
+    raceline_path:=$(pwd)/lines/raceline.csv \
+    map_path:=/sim_ws/src/f1tenth_gym_ros/maps/Spielberg_map stheta:=0.276
+```
+
+This is a geometric optimiser: it minimises curvature, which is close to but
+not the same as minimising lap time, and the speed profile is a point-mass
+model with fixed acceleration limits.
+
 ## Test results
 
 `docker compose run --rm test` runs all of this. Lap times are from one run on
@@ -146,6 +210,8 @@ a 4 core cloud VM and vary by a few tenths of a second between runs.
 | `f1tenth_wall_follow` gtest | Geometry, PID, guards, convergence on a bicycle model | 23 tests pass |
 | `f1tenth_gap_follow` gtest | Each pipeline stage, symmetry, edge cases | 25 tests pass |
 | `pure_pursuit_cpp` gtest | Waypoint building, steering, full loop on a bicycle model | 16 tests pass |
+| `f1tenth_raceline` gtest | Line follower: target choice, steering, speed rules, full loop on a bicycle model | 22 tests pass |
+| `f1tenth_raceline` pytest | Centerline, optimiser and speed profile on drawn tracks with known answers; the shipped lines against the map | 29 tests pass |
 | Parity test | C++ port and Python node agree on 12,000 poses over 2 tracks and 3 tunings | Largest steering difference 1.1e-16 rad |
 | Wall follow in the simulator | Clean lap of the Levine hallway (60 m) | 45.6 s |
 | Follow the gap in the simulator | Clean lap of the Spielberg circuit (333 m) | 75.6 s, top speed 5 m/s |
@@ -154,6 +220,7 @@ a 4 core cloud VM and vary by a few tenths of a second between runs.
 | AEB, stuck throttle at a wall at 3 m/s | Car stops and the latched brake holds | Stops 0.5 m short |
 | Same run without AEB | The scenario really is a crash | Hits the wall, as expected |
 | Pure pursuit lap with AEB in the loop | No false triggers | Clean lap |
+| Centerline vs racing line in the simulator | Two clean laps of Spielberg on each, racing line must be faster | 48.9 s vs 46.4 s |
 
 "Clean" is judged from the map, not by the controller: the test tracks the
 car's body outline against the occupancy grid for the whole lap and fails on
@@ -222,6 +289,15 @@ Not verified:
   passes its far corner with about 0.1 m to spare. It does so consistently (30
   out of 30 offline simulator runs across different starts, speeds and scan
   rates), but it is the tightest moment in the test suite.
+- **The racing line is only as good as the follower's tracking.** The line
+  itself stays 0.6 m from every wall, but at speed the car drifts up to about
+  0.3 m off it, and its body comes within 0.21 m of a wall at one corner of
+  Spielberg. A line built with a smaller margin (0.4 m) was faster on paper
+  and clipped a wall in the simulator, which is why the default is 0.6 m. The
+  understeer correction is derived from the simulator's tyre model and would
+  have to be measured again on a real car.
+- **The racing line is generated and tested on one circuit**, Spielberg. The
+  optimiser's unit tests use two small drawn tracks, but no other real map.
 - **Follow the gap needs a closed circuit.** The Levine map has open-ended
   corridors, and a gap follower will happily drive out of one. It is tested on
   Spielberg.
@@ -238,6 +314,8 @@ src/
   f1tenth_wall_follow/    same layout
   f1tenth_gap_follow/     same layout
   pure_pursuit_cpp/       same layout, plus the offline replay tool
+  f1tenth_raceline/       f1tenth_raceline/ (Python optimiser)  include/ + src/ (C++ follower)
+                          config/ (Spielberg lines)  test/ (gtest + pytest)
   f1tenth_bringup/        launch/  config/  test/  and the Python tools
 docker/                   Dockerfile, entrypoint, test runner
 docker-compose.yml        test, benchmark, sim + noVNC

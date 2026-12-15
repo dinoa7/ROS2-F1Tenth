@@ -18,6 +18,8 @@ if(BUILD_TESTING)
   ament_add_pytest_test(pure_pursuit_parity test/test_pure_pursuit_parity.py TIMEOUT 120)
   # Real-time simulator runs: seven scenarios, up to a few minutes in total.
   ament_add_pytest_test(sim_closed_loop test/test_sim_closed_loop.py TIMEOUT 900)
+  # Two flying laps of Spielberg on each of two lines, about four minutes.
+  ament_add_pytest_test(sim_raceline test/test_sim_raceline.py TIMEOUT 600)
 endif()
 
 ament_package()

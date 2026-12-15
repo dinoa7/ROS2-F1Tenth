@@ -11,3 +11,4 @@ __pycache__/
 # editors
 .vscode/
 *.swp
+rl_output/

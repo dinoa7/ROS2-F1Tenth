@@ -8,7 +8,7 @@
     ros2 launch f1tenth_bringup race_launch.py controller:=raceline sim:=headless \
         map_path:=/sim_ws/src/f1tenth_gym_ros/maps/Spielberg_map stheta:=0.276
 
-controller: gap_follow | wall_follow | pure_pursuit | pure_pursuit_cpp | raceline | none
+controller: gap_follow | wall_follow | pure_pursuit | pure_pursuit_cpp | raceline | ppo | none
 sim:        none | headless | gui
 
 With aeb:=true the controller publishes to /drive_raw and the AEB node sits
@@ -24,7 +24,8 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 CONTROLLERS = (
-    'gap_follow', 'wall_follow', 'pure_pursuit', 'pure_pursuit_cpp', 'raceline', 'none')
+    'gap_follow', 'wall_follow', 'pure_pursuit', 'pure_pursuit_cpp', 'raceline', 'ppo',
+    'none')
 SIMS = ('none', 'headless', 'gui')
 
 
@@ -109,6 +110,21 @@ def _setup(context):
                 'drive_topic': drive_out,
             }]))
 
+    elif controller == 'ppo':
+        weights_path = LaunchConfiguration('weights_path').perform(context)
+        if not weights_path:
+            weights_path = os.path.join(
+                get_package_share_directory('f1tenth_rl'), 'config', 'ppo_spielberg.npz')
+        actions.append(Node(
+            package='f1tenth_rl', executable='ppo_driver_node',
+            name='ppo_driver_node', output='screen',
+            parameters=[params_file, {
+                'weights_path': weights_path,
+                'scan_topic': scan_topic,
+                'odom_topic': odom_topic,
+                'drive_topic': drive_out,
+            }]))
+
     if aeb:
         actions.append(Node(
             package='f1tenth_aeb', executable='aeb_node',
@@ -147,6 +163,10 @@ def generate_launch_description():
             'raceline_path', default_value='',
             description='controller:=raceline only: CSV of x, y, speed '
                         '(default: the Spielberg racing line in f1tenth_raceline)'),
+        DeclareLaunchArgument(
+            'weights_path', default_value='',
+            description='controller:=ppo only: trained policy (.npz) '
+                        '(default: the Spielberg policy in f1tenth_rl)'),
         DeclareLaunchArgument(
             'odom_topic', default_value='/ego_racecar/odom',
             description='odometry topic (simulator default; /pf/pose/odom on the car)'),

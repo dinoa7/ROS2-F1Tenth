@@ -1,0 +1,33 @@
+# Parameters for the f1tenth_gym_ros bridge when it is started headless by
+# f1tenth_bringup. Topic names match the upstream defaults so anything written
+# against the stock simulator keeps working. map_path, sx, sy and stheta are
+# overridden by launch arguments.
+bridge:
+  ros__parameters:
+    ego_namespace: 'ego_racecar'
+    ego_scan_topic: 'scan'
+    ego_odom_topic: 'odom'
+    ego_opp_odom_topic: 'opp_odom'
+    ego_drive_topic: 'drive'
+    opp_namespace: 'opp_racecar'
+    opp_scan_topic: 'opp_scan'
+    opp_odom_topic: 'odom'
+    opp_ego_odom_topic: 'opp_odom'
+    opp_drive_topic: 'opp_drive'
+
+    scan_distance_to_base_link: 0.275
+    scan_fov: 4.7
+    scan_beams: 1080
+
+    map_path: '/sim_ws/src/f1tenth_gym_ros/maps/levine'
+    map_img_ext: '.png'
+
+    num_agent: 1
+    sx: 0.0
+    sy: 0.0
+    stheta: 0.0
+    sx1: 2.0
+    sy1: 0.5
+    stheta1: 0.0
+
+    kb_teleop: False

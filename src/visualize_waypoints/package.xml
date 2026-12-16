@@ -3,9 +3,13 @@
 <package format="3">
   <name>visualize_waypoints</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
-  <maintainer email="root@todo.todo">root</maintainer>
-  <license>TODO: License declaration</license>
+  <description>Publishes the pure pursuit waypoints as RViz markers.</description>
+  <maintainer email="157775344+dinoa7@users.noreply.github.com">Alec Dino</maintainer>
+  <license>MIT</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

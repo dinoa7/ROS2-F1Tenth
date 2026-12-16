@@ -13,10 +13,10 @@ setup(
     ],
     install_requires=['setuptools'],
     zip_safe=True,
-    maintainer='root',
-    maintainer_email='root@todo.todo',
-    description='TODO: Package description',
-    license='TODO: License declaration',
+    maintainer='Alec Dino',
+    maintainer_email='157775344+dinoa7@users.noreply.github.com',
+    description='Pure pursuit waypoint follower for an F1TENTH car (original coursework node).',
+    license='MIT',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [

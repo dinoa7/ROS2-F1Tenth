@@ -5,7 +5,10 @@
     ros2 launch f1tenth_bringup race_launch.py controller:=wall_follow \
         odom_topic:=/odom                                   # on the car, no simulator
 
-controller: gap_follow | wall_follow | pure_pursuit | pure_pursuit_cpp | none
+    ros2 launch f1tenth_bringup race_launch.py controller:=raceline sim:=headless \
+        map_path:=/sim_ws/src/f1tenth_gym_ros/maps/Spielberg_map stheta:=0.276
+
+controller: gap_follow | wall_follow | pure_pursuit | pure_pursuit_cpp | raceline | none
 sim:        none | headless | gui
 
 With aeb:=true the controller publishes to /drive_raw and the AEB node sits
@@ -20,7 +23,8 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-CONTROLLERS = ('gap_follow', 'wall_follow', 'pure_pursuit', 'pure_pursuit_cpp', 'none')
+CONTROLLERS = (
+    'gap_follow', 'wall_follow', 'pure_pursuit', 'pure_pursuit_cpp', 'raceline', 'none')
 SIMS = ('none', 'headless', 'gui')
 
 
@@ -90,6 +94,21 @@ def _setup(context):
             # Both nodes publish on the relative topic "drive".
             remappings=[('drive', drive_out)]))
 
+    elif controller == 'raceline':
+        raceline_path = LaunchConfiguration('raceline_path').perform(context)
+        if not raceline_path:
+            raceline_path = os.path.join(
+                get_package_share_directory('f1tenth_raceline'),
+                'config', 'spielberg_raceline.csv')
+        actions.append(Node(
+            package='f1tenth_raceline', executable='raceline_follower_node',
+            name='raceline_follower_node', output='screen',
+            parameters=[params_file, {
+                'raceline_path': raceline_path,
+                'odom_topic': odom_topic,
+                'drive_topic': drive_out,
+            }]))
+
     if aeb:
         actions.append(Node(
             package='f1tenth_aeb', executable='aeb_node',
@@ -124,6 +143,10 @@ def generate_launch_description():
             'waypoints_path',
             default_value=os.path.join(share, 'config', 'levine_waypoints.csv'),
             description='waypoints for pure pursuit, rows of (map y, map x)'),
+        DeclareLaunchArgument(
+            'raceline_path', default_value='',
+            description='controller:=raceline only: CSV of x, y, speed '
+                        '(default: the Spielberg racing line in f1tenth_raceline)'),
         DeclareLaunchArgument(
             'odom_topic', default_value='/ego_racecar/odom',
             description='odometry topic (simulator default; /pf/pose/odom on the car)'),

@@ -12,6 +12,7 @@
 
   <exec_depend>f1tenth_aeb</exec_depend>
   <exec_depend>f1tenth_gap_follow</exec_depend>
+  <exec_depend>f1tenth_overtake</exec_depend>
   <exec_depend>f1tenth_raceline</exec_depend>
   <exec_depend>f1tenth_rl</exec_depend>
   <exec_depend>f1tenth_wall_follow</exec_depend>

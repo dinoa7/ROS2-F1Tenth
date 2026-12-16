@@ -8,7 +8,14 @@
     ros2 launch f1tenth_bringup race_launch.py controller:=raceline sim:=headless \
         map_path:=/sim_ws/src/f1tenth_gym_ros/maps/Spielberg_map stheta:=0.276
 
-controller: gap_follow | wall_follow | pure_pursuit | pure_pursuit_cpp | raceline | ppo | none
+    ros2 launch f1tenth_bringup race_launch.py controller:=overtake opponent:=centerline \
+        sim:=headless map_path:=/sim_ws/src/f1tenth_gym_ros/maps/Spielberg_map \
+        sx:=0.1674 sy:=-0.6413 stheta:=0.2607 sx1:=11.6 sy1:=3.2 stheta1:=0.27
+
+controller: gap_follow | wall_follow | pure_pursuit | pure_pursuit_cpp | raceline | ppo |
+            overtake | none
+opponent:   none | centerline | raceline   (sim:=headless only: a second, slower car
+            driving that line)
 sim:        none | headless | gui
 
 With aeb:=true the controller publishes to /drive_raw and the AEB node sits
@@ -25,7 +32,8 @@ from launch_ros.actions import Node
 
 CONTROLLERS = (
     'gap_follow', 'wall_follow', 'pure_pursuit', 'pure_pursuit_cpp', 'raceline', 'ppo',
-    'none')
+    'overtake', 'none')
+OPPONENTS = ('none', 'centerline', 'raceline')
 SIMS = ('none', 'headless', 'gui')
 
 
@@ -43,6 +51,11 @@ def _setup(context):
     scan_topic = LaunchConfiguration('scan_topic').perform(context)
     waypoints_path = LaunchConfiguration('waypoints_path').perform(context)
 
+    opponent = LaunchConfiguration('opponent').perform(context)
+    if opponent not in OPPONENTS:
+        raise RuntimeError(f"opponent must be one of {OPPONENTS}, got '{opponent}'")
+    if opponent != 'none' and sim != 'headless':
+        raise RuntimeError('an opponent needs sim:=headless')
     if controller not in CONTROLLERS:
         raise RuntimeError(f"controller must be one of {CONTROLLERS}, got '{controller}'")
     if sim not in SIMS:
@@ -61,6 +74,10 @@ def _setup(context):
                 'sx': LaunchConfiguration('sx'),
                 'sy': LaunchConfiguration('sy'),
                 'stheta': LaunchConfiguration('stheta'),
+                'num_agent': '2' if opponent != 'none' else '1',
+                'sx1': LaunchConfiguration('sx1'),
+                'sy1': LaunchConfiguration('sy1'),
+                'stheta1': LaunchConfiguration('stheta1'),
             }.items()))
     elif sim == 'gui':
         # Upstream launch: bridge + RViz + map server, configured by its own sim.yaml.
@@ -110,6 +127,21 @@ def _setup(context):
                 'drive_topic': drive_out,
             }]))
 
+    elif controller == 'overtake':
+        raceline_path = LaunchConfiguration('raceline_path').perform(context)
+        if not raceline_path:
+            raceline_path = os.path.join(
+                get_package_share_directory('f1tenth_raceline'),
+                'config', 'spielberg_raceline.csv')
+        actions.append(Node(
+            package='f1tenth_overtake', executable='overtake_node',
+            name='overtake_node', output='screen',
+            parameters=[params_file, {
+                'raceline_path': raceline_path,
+                'odom_topic': odom_topic,
+                'opponent_odom_topic': '/opp_racecar/odom',
+                'drive_topic': drive_out,
+            }]))
     elif controller == 'ppo':
         weights_path = LaunchConfiguration('weights_path').perform(context)
         if not weights_path:
@@ -123,6 +155,22 @@ def _setup(context):
                 'scan_topic': scan_topic,
                 'odom_topic': odom_topic,
                 'drive_topic': drive_out,
+            }]))
+
+    if opponent != 'none':
+        # The other car: the same line follower, slowed down.
+        # The simulator only starts stepping once both cars have a driver.
+        actions.append(Node(
+            package='f1tenth_raceline', executable='raceline_follower_node',
+            name='opponent_driver', output='screen',
+            parameters=[{
+                'raceline_path': os.path.join(
+                    get_package_share_directory('f1tenth_raceline'),
+                    'config', f'spielberg_{opponent}.csv'),
+                'odom_topic': '/opp_racecar/odom',
+                'drive_topic': '/opp_drive',
+                'speed_scale': float(
+                    LaunchConfiguration('opponent_speed_scale').perform(context)),
             }]))
 
     if aeb:
@@ -177,5 +225,14 @@ def generate_launch_description():
         DeclareLaunchArgument('sx', default_value='0.0', description='sim start x (m)'),
         DeclareLaunchArgument('sy', default_value='0.0', description='sim start y (m)'),
         DeclareLaunchArgument('stheta', default_value='0.0', description='sim start yaw (rad)'),
+        DeclareLaunchArgument(
+            'opponent', default_value='none', description=' | '.join(OPPONENTS)),
+        DeclareLaunchArgument(
+            'opponent_speed_scale', default_value='0.5',
+            description="opponent speed as a fraction of its line's speed profile"),
+        DeclareLaunchArgument('sx1', default_value='2.0', description='opponent start x (m)'),
+        DeclareLaunchArgument('sy1', default_value='0.5', description='opponent start y (m)'),
+        DeclareLaunchArgument(
+            'stheta1', default_value='0.0', description='opponent start yaw (rad)'),
         OpaqueFunction(function=_setup),
     ])

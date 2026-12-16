@@ -4,7 +4,8 @@
         --map /sim_ws/src/f1tenth_gym_ros/maps/Spielberg_map.yaml \\
         --start 0.0 0.0 0.276 --output-dir ./lines
 
-Writes centerline.csv and raceline.csv (columns x, y, speed) and prints the
+Writes centerline.csv and raceline.csv (columns x, y, speed, then the room to
+the wall on the left and right of each point) and prints the
 predicted lap time of each under the same vehicle limits. With --plot it also
 draws both lines over the map.
 """
@@ -14,15 +15,16 @@ import os
 import sys
 
 from f1tenth_raceline.optimize import minimum_curvature_line, summarize
-from f1tenth_raceline.track import extract_centerline, OccupancyMap
+from f1tenth_raceline.track import extract_centerline, measure_widths, OccupancyMap
 from f1tenth_raceline.velocity import lap_time, speed_profile, VehicleLimits
 
 
-def write_line(path, points, speed):
+def write_line(path, points, speed, left, right):
+    """x, y, speed, then the distance to the wall on the left and on the right."""
     with open(path, 'w') as f:
-        f.write('x,y,speed\n')
-        for (x, y), v in zip(points, speed):
-            f.write(f'{x:.4f},{y:.4f},{v:.4f}\n')
+        f.write('x,y,speed,room_left,room_right\n')
+        for (x, y), v, a, b in zip(points, speed, left, right):
+            f.write(f'{x:.4f},{y:.4f},{v:.4f},{a:.3f},{b:.3f}\n')
 
 
 def plot(map_yaml, lines, path):
@@ -96,8 +98,10 @@ def main(argv=None):
     lines = build(args.map, args.start, args.margin, args.spacing, limits)
     os.makedirs(args.output_dir, exist_ok=True)
     report = {}
+    occupancy = OccupancyMap.from_yaml(args.map)
     for name, (points, speed, stats) in lines.items():
-        write_line(os.path.join(args.output_dir, f'{name}.csv'), points, speed)
+        left, right = measure_widths(occupancy, points)
+        write_line(os.path.join(args.output_dir, f'{name}.csv'), points, speed, left, right)
         report[name] = stats
     if args.plot:
         plot(args.map, lines, args.plot)

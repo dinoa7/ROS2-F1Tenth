@@ -40,7 +40,7 @@ def two_laps(name):
         get_package_share_directory('f1tenth_raceline'), 'config', f'spielberg_{name}.csv')
     with open(line) as f:
         f.readline()  # header
-        (x0, y0, _), (x1, y1, _) = (map(float, f.readline().split(',')) for _ in range(2))
+        (x0, y0), (x1, y1) = (map(float, f.readline().split(',')[:2]) for _ in range(2))
     with sim_harness.launch_race(
             log_path=os.path.join(LOG_DIR, f'raceline_{name}.log'),
             controller='raceline', raceline_path=line, map_path=sim_harness.SPIELBERG,

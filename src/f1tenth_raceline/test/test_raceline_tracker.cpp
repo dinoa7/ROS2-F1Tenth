@@ -262,6 +262,39 @@ TEST(Tracker, WrapsAroundTheEndOfTheLine)
   EXPECT_GT(command.steering_angle, 0.0);
 }
 
+TEST(Tracker, ReportsSignedLateralPositionAndArcLength)
+{
+  RacelineTracker tracker(TrackerConfig{}, circle(10.0, 360));
+  // Counter-clockwise: left of travel is towards the centre.
+  EXPECT_NEAR(tracker.update(9.6, 0.0, M_PI / 2.0, 2.0).lateral, 0.4, 1e-3);
+  EXPECT_NEAR(tracker.update(10.3, 0.0, M_PI / 2.0, 2.0).lateral, -0.3, 1e-3);
+  EXPECT_NEAR(tracker.length(), 2.0 * M_PI * 10.0, 0.01);
+  EXPECT_NEAR(tracker.arc_length(90), 0.25 * tracker.length(), 0.01);
+  EXPECT_EQ(tracker.nearest_index(0.0, 12.0), 90u);
+  EXPECT_NEAR(tracker.lateral_offset(90, 0.0, 12.0), -2.0, 1e-3);
+}
+
+TEST(Tracker, WithAnOffsetItDrivesAParallelLine)
+{
+  const double radius = 8.0;
+  TrackerConfig config;
+  RacelineTracker tracker(config, circle(radius, 720, 3.0));
+  Bicycle car{radius, 0.0, M_PI / 2.0};
+  const double offset = 0.6;  // left = inside of this circle
+  double worst_late_error = 0.0;
+  for (int step = 0; step < 4000; ++step) {
+    const Command command = tracker.update(car.x, car.y, car.yaw, 3.0, offset);
+    car.step(3.0, command.steering_angle, config.wheelbase, 0.01);
+    if (step > 2000) {
+      worst_late_error = std::max(
+        worst_late_error, std::abs(std::hypot(car.x, car.y) - (radius - offset)));
+      // On the offset line the tracker reports a small error, so no rejoin slow-down.
+      EXPECT_LT(command.cross_track_error, 0.2);
+    }
+  }
+  EXPECT_LT(worst_late_error, 0.15);
+}
+
 TEST(Tracker, ClosedLoopConvergesOntoACircleFromAnOffset)
 {
   const double radius = 8.0;

@@ -7,8 +7,10 @@ emergency braking, wall following, follow-the-gap and pure pursuit, written in
 C++ with unit tests, plus a Docker simulator setup in which every controller is
 tested by actually driving laps. On top of that sits a racing line optimiser
 that turns a map into a minimum-curvature line with a speed profile, and laps
-the simulated Spielberg circuit 2.5 s faster than driving down the middle, and
-a driver trained with reinforcement learning (PPO) that races from lidar alone.
+the simulated Spielberg circuit 2.5 s faster than driving down the middle, a
+driver trained with reinforcement learning (PPO) that races from lidar alone,
+and a head-to-head mode that catches a second car, waits behind it through the
+corners and overtakes it on a straight.
 
 <p>
   <img src="ros2.png" alt="The F1TENTH car on the class track" width="300">
@@ -38,6 +40,7 @@ rest as one tested workspace. The table below says exactly which is which.
 | `pure_pursuit_cpp` | C++ port of `pure_pursuit`, same parameters and topics | C++ | New in 2026 |
 | `f1tenth_raceline` | Racing line optimiser and the node that drives the line | Python, C++ | New in 2026 |
 | `f1tenth_rl` | PPO driver: training environment, trained policy, ROS node | Python | New in 2026 |
+| `f1tenth_overtake` | Head-to-head planner: follow a slower car, pass it on a straight | C++ | New in 2026 |
 | `f1tenth_bringup` | Launch, tuning, simulator tests, benchmark | Python | New in 2026 |
 
 The rebuilt controllers are tuned and tested in the
@@ -73,14 +76,17 @@ ros2 launch f1tenth_bringup race_launch.py controller:=pure_pursuit_cpp sim:=gui
 
 | Argument | Values | Default |
 |---|---|---|
-| `controller` | `gap_follow`, `wall_follow`, `pure_pursuit`, `pure_pursuit_cpp`, `raceline`, `ppo`, `none` | `gap_follow` |
+| `controller` | `gap_follow`, `wall_follow`, `pure_pursuit`, `pure_pursuit_cpp`, `raceline`, `ppo`, `overtake`, `none` | `gap_follow` |
 | `sim` | `none` (real car), `headless`, `gui` | `none` |
 | `aeb` | `true` puts emergency braking between the controller and `/drive` | `false` |
 | `aeb_latch` | `true` holds the brake until `/aeb_node/reset` is called | `true` |
 | `params_file` | controller parameters | `f1tenth_bringup/config/controllers.yaml` |
 | `waypoints_path` | pure pursuit waypoints | Levine loop |
-| `raceline_path` | `controller:=raceline` only: CSV of x, y, speed | Spielberg racing line |
+| `raceline_path` | `controller:=raceline` only: CSV of x, y, speed, room left, room right | Spielberg racing line |
 | `weights_path` | `controller:=ppo` only: trained policy file | Spielberg policy |
+| `opponent` | `none`, `centerline`, `raceline`: adds a second car to the headless simulator, driving that line | `none` |
+| `opponent_speed_scale` | fraction of its line's speed profile the second car drives at | `0.5` |
+| `sx1`, `sy1`, `stheta1` | start pose of the second car | `2.0`, `0.5`, `0.0` |
 | `odom_topic`, `scan_topic` | input topics | `/ego_racecar/odom`, `/scan` |
 
 Each controller also has its own launch file with every parameter exposed, for
@@ -268,6 +274,63 @@ ros2 run f1tenth_rl evaluate_ppo --weights ... --starts 8 --laps 1 --brief \
 docker compose run --rm train
 ```
 
+## Head-to-head overtaking (`f1tenth_overtake`)
+
+Two cars on Spielberg. The second car drives a line at a fraction of its speed
+profile; the first runs the racing line and has to get past without touching
+it or a wall.
+
+```bash
+ros2 launch f1tenth_bringup race_launch.py sim:=headless controller:=overtake \
+    opponent:=raceline opponent_speed_scale:=0.5 \
+    map_path:=/sim_ws/src/f1tenth_gym_ros/maps/Spielberg_map \
+    sx:=0.1674 sy:=-0.6413 stheta:=0.2607 sx1:=11.6 sy1:=3.2 stheta1:=0.27
+ros2 topic echo /overtake_node/mode     # racing, following or passing
+```
+
+The planner sits on top of the racing line follower and only changes two
+things: how fast the car may go, and how far to the side of the line it
+drives. It has three modes.
+
+- **Racing.** No car within 15 m ahead. Drive the racing line as usual.
+- **Following.** Hold a 2.5 m gap by matching the other car's speed. This is
+  where it spends every corner.
+- **Passing.** Move to the side with more room and go by at racing speed, then
+  come back to the line once 3 m clear.
+
+The decision to pass is the part that matters. The racing line file now also
+stores how much room there is to the left and right of every point, so the
+planner knows which side has space for a car's width plus margins. Before
+committing it works out how many metres the pass will take at the current
+closing speed, including moving over and moving back, and compares that with
+the length of straight left in front of it (with a 20 percent reserve). If the
+straight is too short it stays behind and waits for the next one. If a corner
+arrives before it has drawn alongside, it drops back.
+
+| Opponent | Result | Closest the two bodies came | Closest to a wall |
+|---|---|---|---|
+| Racing line at 50 % speed | Passed cleanly | 0.23 m | 0.24 m |
+| Centerline at 50 % speed | Passed cleanly | 0.22 m | 0.17 m |
+| Racing line at 70 % speed | Followed for about 20 s, then passed cleanly | 0.24 m | 0.29 m |
+| Racing line at 50 % speed, **planner off** | Ran into the back of it | contact | |
+
+The last row is the control: the plain racing line follower in the same
+scenario drives into the slower car, so the test would notice if the planner
+stopped doing anything. Contact is judged by the test from both cars' body
+outlines, not by the planner.
+
+Limits, stated plainly:
+
+- **The other car's position comes straight from the simulator**
+  (`/opp_racecar/odom`). There is no detector. On real cars that position
+  would have to come from lidar clustering or from the other car sharing its
+  pose, and it would be noisier than this.
+- **The opponent does not defend.** It holds its line at a steady fraction of
+  its speed profile. A car that weaves or brakes unexpectedly is not tested.
+- **One opponent, one circuit.** Spielberg only, like the racing line.
+- The margins are small. 0.17 m from a wall is a clean pass in a simulator and
+  an optimistic one on a real floor.
+
 ## Test results
 
 `docker compose run --rm test` runs all of this. Lap times are from one run on
@@ -279,7 +342,7 @@ a 4 core cloud VM and vary by a few tenths of a second between runs.
 | `f1tenth_wall_follow` gtest | Geometry, PID, guards, convergence on a bicycle model | 23 tests pass |
 | `f1tenth_gap_follow` gtest | Each pipeline stage, symmetry, edge cases | 25 tests pass |
 | `pure_pursuit_cpp` gtest | Waypoint building, steering, full loop on a bicycle model | 16 tests pass |
-| `f1tenth_raceline` gtest | Line follower: target choice, steering, speed rules, full loop on a bicycle model | 22 tests pass |
+| `f1tenth_raceline` gtest | Line follower: target choice, steering, speed rules, full loop on a bicycle model | 24 tests pass |
 | `f1tenth_raceline` pytest | Centerline, optimiser and speed profile on drawn tracks with known answers; the shipped lines against the map | 29 tests pass |
 | Parity test | C++ port and Python node agree on 12,000 poses over 2 tracks and 3 tunings | Largest steering difference 1.1e-16 rad |
 | Wall follow in the simulator | Clean lap of the Levine hallway (60 m) | 45.6 s |
@@ -292,6 +355,9 @@ a 4 core cloud VM and vary by a few tenths of a second between runs.
 | Centerline vs racing line in the simulator | Two clean laps of Spielberg on each, racing line must be faster | 48.9 s vs 46.4 s |
 | `f1tenth_rl` pytest | Observation, lap counting, the NumPy network against PyTorch's outputs, and the shipped policy driving 8 starts of 2 laps in the bare simulator | 14 tests pass |
 | PPO driver in the simulator through ROS | Two clean laps of Spielberg, lidar only | 42.2 s |
+| `f1tenth_overtake` gtest | Gap and side choice, pass or wait decision, mode changes, speed and offset limits | 19 tests pass |
+| Overtaking in the simulator, three opponents | Starts behind, ends ahead, no contact with the car or a wall | Closest pass 0.22 m |
+| Same scenario without the planner | The scenario really is a collision | Contact, as expected |
 
 "Clean" is judged from the map, not by the controller: the test tracks the
 car's body outline against the occupancy grid for the whole lap and fails on
@@ -343,6 +409,21 @@ ros2 launch f1tenth_bringup race_launch.py controller:=pure_pursuit_cpp aeb:=tru
     odom_topic:=/pf/pose/odom waypoints_path:=$(pwd)/../waypoints.csv
 ```
 
+## Versions it works with
+
+The setup every result here was produced with is written into the repository,
+so a rebuild next year starts from the same pieces:
+
+| What | Version | Where it is fixed |
+|---|---|---|
+| ROS 2 | Humble, base image `ros:humble` by digest | `docker/Dockerfile`, `.github/workflows/ci.yml` |
+| Simulator | f1tenth_gym `4fdb9c7`, f1tenth_gym_ros `883394d` | `docker/Dockerfile` |
+| Python packages for driving and tests | NumPy 1.22.0, SciPy 1.11.4, Numba 0.68.1, gym 0.19.0 and the rest | `docker/requirements.lock` |
+| Python packages for retraining | Stable-Baselines3 2.4.1, PyTorch 2.14.1, Gymnasium 1.0.0 and the rest | `docker/requirements-train.lock` |
+
+System packages installed with `apt` (the ROS message packages, RViz, pytest)
+are not fixed to exact versions. They follow the ROS Humble package repository.
+
 ## What is and is not verified
 
 Verified by automated test in CI: everything in the results table.
@@ -371,6 +452,9 @@ Not verified:
   [What it did not learn](#what-it-did-not-learn). It is also the least
   explainable controller here: it passes its tests, but nothing proves it
   will not crash from a state the tests did not visit.
+- **Overtaking uses the simulator's knowledge of where the other car is**, and
+  the other car never defends. See
+  [Head-to-head overtaking](#head-to-head-overtaking-f1tenth_overtake).
 - **Retraining is not run in CI.** CI tests the shipped policy. The `train`
   image is not built there (it downloads PyTorch), and a retrained policy will
   not be bit-identical: the seed is fixed, but thread timing still varies.
@@ -396,6 +480,7 @@ src/
                           config/ (Spielberg lines)  test/ (gtest + pytest)
   f1tenth_rl/             f1tenth_rl/ (environment, training, NumPy policy, ROS node)
                           config/ (trained policy)  test/ (pytest)
+  f1tenth_overtake/       include/ (planner)  src/ (node)  test/ (gtest)
   f1tenth_bringup/        launch/  config/  test/  and the Python tools
 docker/                   Dockerfile, entrypoint, test runner
 docker-compose.yml        test, benchmark, train, sim + noVNC

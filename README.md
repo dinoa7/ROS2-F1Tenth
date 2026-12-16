@@ -409,6 +409,21 @@ ros2 launch f1tenth_bringup race_launch.py controller:=pure_pursuit_cpp aeb:=tru
     odom_topic:=/pf/pose/odom waypoints_path:=$(pwd)/../waypoints.csv
 ```
 
+## Versions it works with
+
+The setup every result here was produced with is written into the repository,
+so a rebuild next year starts from the same pieces:
+
+| What | Version | Where it is fixed |
+|---|---|---|
+| ROS 2 | Humble, base image `ros:humble` by digest | `docker/Dockerfile`, `.github/workflows/ci.yml` |
+| Simulator | f1tenth_gym `4fdb9c7`, f1tenth_gym_ros `883394d` | `docker/Dockerfile` |
+| Python packages for driving and tests | NumPy 1.22.0, SciPy 1.11.4, Numba 0.68.1, gym 0.19.0 and the rest | `docker/requirements.lock` |
+| Python packages for retraining | Stable-Baselines3 2.4.1, PyTorch 2.14.1, Gymnasium 1.0.0 and the rest | `docker/requirements-train.lock` |
+
+System packages installed with `apt` (the ROS message packages, RViz, pytest)
+are not fixed to exact versions. They follow the ROS Humble package repository.
+
 ## What is and is not verified
 
 Verified by automated test in CI: everything in the results table.

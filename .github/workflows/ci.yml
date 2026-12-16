@@ -16,7 +16,7 @@ jobs:
   colcon:
     name: colcon build + unit tests
     runs-on: ubuntu-22.04
-    container: ros:humble
+    container: ros:humble@sha256:a18afd4a42ad603579d03b9012385dfeaf2e848423f0a6c41699766e7849c86c
     steps:
       - uses: actions/checkout@v4
         with:

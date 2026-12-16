@@ -13,7 +13,7 @@
         sx:=0.1674 sy:=-0.6413 stheta:=0.2607 sx1:=11.6 sy1:=3.2 stheta1:=0.27
 
 controller: gap_follow | wall_follow | pure_pursuit | pure_pursuit_cpp | raceline | ppo |
-            overtake | none
+            ppo_map | overtake | none
 opponent:   none | centerline | raceline   (sim:=headless only: a second, slower car
             driving that line)
 sim:        none | headless | gui
@@ -32,7 +32,7 @@ from launch_ros.actions import Node
 
 CONTROLLERS = (
     'gap_follow', 'wall_follow', 'pure_pursuit', 'pure_pursuit_cpp', 'raceline', 'ppo',
-    'overtake', 'none')
+    'ppo_map', 'overtake', 'none')
 OPPONENTS = ('none', 'centerline', 'raceline')
 SIMS = ('none', 'headless', 'gui')
 
@@ -142,16 +142,24 @@ def _setup(context):
                 'opponent_odom_topic': '/opp_racecar/odom',
                 'drive_topic': drive_out,
             }]))
-    elif controller == 'ppo':
+    elif controller in ('ppo', 'ppo_map'):
+        # ppo drives from lidar alone. ppo_map is also told where it is on the track.
         weights_path = LaunchConfiguration('weights_path').perform(context)
         if not weights_path:
+            name = 'ppo_spielberg_map.npz' if controller == 'ppo_map' else 'ppo_spielberg.npz'
             weights_path = os.path.join(
-                get_package_share_directory('f1tenth_rl'), 'config', 'ppo_spielberg.npz')
+                get_package_share_directory('f1tenth_rl'), 'config', name)
+        centerline_path = LaunchConfiguration('centerline_path').perform(context)
+        if not centerline_path:
+            centerline_path = os.path.join(
+                get_package_share_directory('f1tenth_raceline'), 'config',
+                'spielberg_centerline.csv')
         actions.append(Node(
             package='f1tenth_rl', executable='ppo_driver_node',
             name='ppo_driver_node', output='screen',
             parameters=[params_file, {
                 'weights_path': weights_path,
+                'centerline_path': centerline_path,
                 'scan_topic': scan_topic,
                 'odom_topic': odom_topic,
                 'drive_topic': drive_out,
@@ -213,8 +221,12 @@ def generate_launch_description():
                         '(default: the Spielberg racing line in f1tenth_raceline)'),
         DeclareLaunchArgument(
             'weights_path', default_value='',
-            description='controller:=ppo only: trained policy (.npz) '
+            description='controller:=ppo or ppo_map: trained policy (.npz) '
                         '(default: the Spielberg policy in f1tenth_rl)'),
+        DeclareLaunchArgument(
+            'centerline_path', default_value='',
+            description='controller:=ppo_map only: centerline CSV the policy was '
+                        'trained on (default: Spielberg)'),
         DeclareLaunchArgument(
             'odom_topic', default_value='/ego_racecar/odom',
             description='odometry topic (simulator default; /pf/pose/odom on the car)'),

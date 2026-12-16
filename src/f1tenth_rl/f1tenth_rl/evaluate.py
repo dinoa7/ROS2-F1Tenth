@@ -16,6 +16,7 @@ import sys
 import numpy as np
 
 from f1tenth_rl.env import RaceCore
+from f1tenth_rl.observation import config_for
 from f1tenth_rl.policy import NumpyPolicy
 from f1tenth_rl.train import (
     centerline_from_map, default_centerline, load_centerline, SPIELBERG_MAP)
@@ -48,7 +49,7 @@ def run_episode(core, policy, start_index, laps, time_limit):
 
 def evaluate(policy, map_path, centerline, starts=20, laps=2, map_ext='.png', time_limit=None):
     core = RaceCore(map_path, centerline, map_ext=map_ext, random_start=False,
-                    max_steps=10 ** 9)
+                    max_steps=10 ** 9, config=config_for(policy.observation_size))
     if time_limit is None:
         time_limit = laps * core.progress.length / 2.0   # averaging under 2 m/s is a fail
     indices = np.linspace(0, len(centerline), starts, endpoint=False).astype(int)

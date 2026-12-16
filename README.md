@@ -8,8 +8,8 @@ C++ with unit tests, plus a Docker simulator setup in which every controller is
 tested by actually driving laps. On top of that sits a racing line optimiser
 that turns a map into a minimum-curvature line with a speed profile, and laps
 the simulated Spielberg circuit 2.5 s faster than driving down the middle, a
-driver trained with reinforcement learning (PPO) that races from lidar alone,
-and a head-to-head mode that catches a second car, waits behind it through the
+driver trained with reinforcement learning (PPO) that races from lidar alone
+(and a second one that is also told its position on the map), and a head-to-head mode that catches a second car, waits behind it through the
 corners and overtakes it on a straight.
 
 <p>
@@ -39,7 +39,7 @@ rest as one tested workspace. The table below says exactly which is which.
 | `f1tenth_gap_follow` | Follow-the-gap with disparity extension | C++ | Rebuilt in 2026 |
 | `pure_pursuit_cpp` | C++ port of `pure_pursuit`, same parameters and topics | C++ | New in 2026 |
 | `f1tenth_raceline` | Racing line optimiser and the node that drives the line | Python, C++ | New in 2026 |
-| `f1tenth_rl` | PPO driver: training environment, trained policy, ROS node | Python | New in 2026 |
+| `f1tenth_rl` | PPO drivers (lidar only, and lidar with map position): training environment, trained policies, ROS node | Python | New in 2026 |
 | `f1tenth_overtake` | Head-to-head planner: follow a slower car, pass it on a straight | C++ | New in 2026 |
 | `f1tenth_bringup` | Launch, tuning, simulator tests, benchmark | Python | New in 2026 |
 
@@ -76,14 +76,15 @@ ros2 launch f1tenth_bringup race_launch.py controller:=pure_pursuit_cpp sim:=gui
 
 | Argument | Values | Default |
 |---|---|---|
-| `controller` | `gap_follow`, `wall_follow`, `pure_pursuit`, `pure_pursuit_cpp`, `raceline`, `ppo`, `overtake`, `none` | `gap_follow` |
+| `controller` | `gap_follow`, `wall_follow`, `pure_pursuit`, `pure_pursuit_cpp`, `raceline`, `ppo`, `ppo_map`, `overtake`, `none` | `gap_follow` |
 | `sim` | `none` (real car), `headless`, `gui` | `none` |
 | `aeb` | `true` puts emergency braking between the controller and `/drive` | `false` |
 | `aeb_latch` | `true` holds the brake until `/aeb_node/reset` is called | `true` |
 | `params_file` | controller parameters | `f1tenth_bringup/config/controllers.yaml` |
 | `waypoints_path` | pure pursuit waypoints | Levine loop |
 | `raceline_path` | `controller:=raceline` only: CSV of x, y, speed, room left, room right | Spielberg racing line |
-| `weights_path` | `controller:=ppo` only: trained policy file | Spielberg policy |
+| `weights_path` | `controller:=ppo` or `ppo_map`: trained policy file | Spielberg policy |
+| `centerline_path` | `controller:=ppo_map` only: centerline the policy was trained on | Spielberg centerline |
 | `opponent` | `none`, `centerline`, `raceline`: adds a second car to the headless simulator, driving that line | `none` |
 | `opponent_speed_scale` | fraction of its line's speed profile the second car drives at | `0.5` |
 | `sx1`, `sy1`, `stheta1` | start pose of the second car | `2.0`, `0.5`, `0.0` |
@@ -261,6 +262,53 @@ on the way are worth recording:
   42.3 s on Spielberg and no crashes on Vegas, but that policy got stuck
   partway round Vegas and crashed in 6 of 20 runs on Berlin. It is not shipped.
 
+### With map position (`controller:=ppo_map`)
+
+A second policy gets everything the first one does, plus where it is on the
+track: how far it is to the side of the centerline, how far its heading is
+from the track's, and which way the track turns at ten distances from 2 m to
+30 m ahead. Same network, same reward, same training budget.
+
+| Driver | Flying lap, bare simulator | Flying lap through ROS | Clean runs from 40 starts |
+|---|---|---|---|
+| PPO, lidar only | 42.45 s | 42.2 s | 39 |
+| PPO, lidar and map position | 42.21 s | 42.1 s | 39 |
+
+Knowing the track ahead bought about a quarter of a second a lap. That is a
+small gain, and the honest reading is that the lidar-only policy had already
+learned the circuit from what it could see, so on a track it had memorised
+there was little left for the map to add.
+
+Things to know about it:
+
+- **The shipped file is the checkpoint from 1.0 million decisions, not the end
+  of the run.** Training was not stable. The policy collapsed and recovered
+  more than once, and the final one at 3 million crashed from every start. The
+  checkpoints at 1.0 and 2.0 million were both clean, and the earlier one was
+  slightly faster. `train_ppo` writes a drivable checkpoint every 500,000
+  decisions for this reason.
+- **One start in 40 fails for both policies**, the same one: a standing start
+  at one point on the track from which the car is in a wall within about 3 m.
+  The 20 start grid used above does not include that point. Why that pose is
+  bad has not been tracked down.
+- **It cuts closer to the walls.** Through ROS its body came within 0.08 m of
+  a wall, against 0.16 m for the lidar-only policy. Clean in the simulator,
+  too close for a real car.
+- **It needs a pose in the map frame.** In the simulator that comes for free.
+  On a real car it is the particle filter's output, with its noise and delay.
+  The lidar-only driver does not have that dependency.
+- Like the first policy, it knows Spielberg only.
+
+```bash
+ros2 launch f1tenth_bringup race_launch.py controller:=ppo_map sim:=headless \
+    map_path:=/sim_ws/src/f1tenth_gym_ros/maps/Spielberg_map stheta:=0.276
+
+# retrain it (in the train image)
+ros2 run f1tenth_rl train_ppo --observation map --output /rl_output/ppo_spielberg_map.npz
+```
+
+### Scoring and retraining
+
 ```bash
 # score the shipped policy: 20 starts, 2 laps each
 ros2 run f1tenth_rl evaluate_ppo \
@@ -353,8 +401,8 @@ a 4 core cloud VM and vary by a few tenths of a second between runs.
 | Same run without AEB | The scenario really is a crash | Hits the wall, as expected |
 | Pure pursuit lap with AEB in the loop | No false triggers | Clean lap |
 | Centerline vs racing line in the simulator | Two clean laps of Spielberg on each, racing line must be faster | 48.9 s vs 46.4 s |
-| `f1tenth_rl` pytest | Observation, lap counting, the NumPy network against PyTorch's outputs, and the shipped policy driving 8 starts of 2 laps in the bare simulator | 14 tests pass |
-| PPO driver in the simulator through ROS | Two clean laps of Spielberg, lidar only | 42.2 s |
+| `f1tenth_rl` pytest | Observation, lap counting, the NumPy network against PyTorch's outputs, and map position inputs, and both shipped policies driving 8 starts of 2 laps in the bare simulator | 21 tests pass |
+| PPO drivers in the simulator through ROS | Two clean laps of Spielberg each, lidar only and with map position | 42.2 s and 42.1 s |
 | `f1tenth_overtake` gtest | Gap and side choice, pass or wait decision, mode changes, speed and offset limits | 19 tests pass |
 | Overtaking in the simulator, three opponents | Starts behind, ends ahead, no contact with the car or a wall | Closest pass 0.22 m |
 | Same scenario without the planner | The scenario really is a collision | Contact, as expected |
@@ -448,7 +496,7 @@ Not verified:
   and clipped a wall in the simulator, which is why the default is 0.6 m. The
   understeer correction is derived from the simulator's tyre model and would
   have to be measured again on a real car.
-- **The PPO driver only works on Spielberg.** See
+- **The PPO drivers only work on Spielberg.** See
   [What it did not learn](#what-it-did-not-learn). It is also the least
   explainable controller here: it passes its tests, but nothing proves it
   will not crash from a state the tests did not visit.

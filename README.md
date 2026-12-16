@@ -7,7 +7,8 @@ emergency braking, wall following, follow-the-gap and pure pursuit, written in
 C++ with unit tests, plus a Docker simulator setup in which every controller is
 tested by actually driving laps. On top of that sits a racing line optimiser
 that turns a map into a minimum-curvature line with a speed profile, and laps
-the simulated Spielberg circuit 2.5 s faster than driving down the middle.
+the simulated Spielberg circuit 2.5 s faster than driving down the middle, and
+a driver trained with reinforcement learning (PPO) that races from lidar alone.
 
 <p>
   <img src="ros2.png" alt="The F1TENTH car on the class track" width="300">
@@ -36,6 +37,7 @@ rest as one tested workspace. The table below says exactly which is which.
 | `f1tenth_gap_follow` | Follow-the-gap with disparity extension | C++ | Rebuilt in 2026 |
 | `pure_pursuit_cpp` | C++ port of `pure_pursuit`, same parameters and topics | C++ | New in 2026 |
 | `f1tenth_raceline` | Racing line optimiser and the node that drives the line | Python, C++ | New in 2026 |
+| `f1tenth_rl` | PPO driver: training environment, trained policy, ROS node | Python | New in 2026 |
 | `f1tenth_bringup` | Launch, tuning, simulator tests, benchmark | Python | New in 2026 |
 
 The rebuilt controllers are tuned and tested in the
@@ -71,13 +73,14 @@ ros2 launch f1tenth_bringup race_launch.py controller:=pure_pursuit_cpp sim:=gui
 
 | Argument | Values | Default |
 |---|---|---|
-| `controller` | `gap_follow`, `wall_follow`, `pure_pursuit`, `pure_pursuit_cpp`, `raceline`, `none` | `gap_follow` |
+| `controller` | `gap_follow`, `wall_follow`, `pure_pursuit`, `pure_pursuit_cpp`, `raceline`, `ppo`, `none` | `gap_follow` |
 | `sim` | `none` (real car), `headless`, `gui` | `none` |
 | `aeb` | `true` puts emergency braking between the controller and `/drive` | `false` |
 | `aeb_latch` | `true` holds the brake until `/aeb_node/reset` is called | `true` |
 | `params_file` | controller parameters | `f1tenth_bringup/config/controllers.yaml` |
 | `waypoints_path` | pure pursuit waypoints | Levine loop |
 | `raceline_path` | `controller:=raceline` only: CSV of x, y, speed | Spielberg racing line |
+| `weights_path` | `controller:=ppo` only: trained policy file | Spielberg policy |
 | `odom_topic`, `scan_topic` | input topics | `/ego_racecar/odom`, `/scan` |
 
 Each controller also has its own launch file with every parameter exposed, for
@@ -199,6 +202,72 @@ This is a geometric optimiser: it minimises curvature, which is close to but
 not the same as minimising lap time, and the speed profile is a point-mass
 model with fixed acceleration limits.
 
+## Learned driver (`f1tenth_rl`)
+
+Everything above is hand-written control. This package is the other approach:
+a small neural network that learned to drive by trial and error in the
+simulator, using PPO from [Stable-Baselines3](https://github.com/DLR-RM/stable-baselines3).
+
+| | |
+|---|---|
+| What it sees | 108 lidar distances (the closest reading in each slice of the scan), its speed, and its own last command. No map and no position. |
+| What it controls | Steering angle and target speed (1 to 8 m/s), 50 times a second |
+| Reward | Metres gained along the track each step, a penalty for touching a wall, a small charge for jerky steering |
+| Network | Two hidden layers of 128 units |
+| Training | 3 million decisions on Spielberg (16 hours of simulated driving), 8 simulators in parallel, random start points. 32 minutes on 4 CPU cores, no GPU |
+
+Training needs PyTorch. Driving does not: the trained weights are exported to
+a 250 kB file and the ROS node runs the network with NumPy, so the normal
+Docker image stays small. A test checks that the NumPy version gives the same
+outputs PyTorch did.
+
+### Benchmark on Spielberg
+
+All three drive the same simulated car with the same 8 m/s speed cap, through
+ROS in real time.
+
+| Driver | Needs | Flying lap | Closest to a wall |
+|---|---|---|---|
+| Follow the gap | Lidar | 75.6 s | not recorded |
+| Racing line follower | Map and position | 46.4 s | 0.21 m |
+| **PPO** | **Lidar** | **42.2 s** | **0.16 m** |
+
+The learned driver is the fastest of the three. Part of that is fair and part
+is not: the racing line's speed profile is deliberately limited to 6 m/s² of
+cornering, while the policy found out for itself how much grip the simulator
+really has (about 10 m/s²) and uses it. Raising the racing line's limits would
+close some of the gap.
+
+Run faster than real time in the bare simulator, from 20 start points spread
+round the track and two laps each, the policy finished 20 of 20 runs without
+touching a wall, with flying laps between 42.4 and 42.5 s.
+
+### What it did not learn
+
+It learned Spielberg, not driving in general. On Vegas, a track from the
+simulator that it never saw, it crashed in 8 of 8 attempts. Two experiments
+on the way are worth recording:
+
+- A policy stopped after only 200,000 decisions was slower on Spielberg
+  (45.6 s) but did complete Vegas, 8 clean laps out of 8. More training made
+  it faster and more specialised.
+- Training on two tracks at once (Spielberg and Berlin, `--track` twice) gave
+  42.3 s on Spielberg and no crashes on Vegas, but that policy got stuck
+  partway round Vegas and crashed in 6 of 20 runs on Berlin. It is not shipped.
+
+```bash
+# score the shipped policy: 20 starts, 2 laps each
+ros2 run f1tenth_rl evaluate_ppo \
+    --weights $(ros2 pkg prefix f1tenth_rl)/share/f1tenth_rl/config/ppo_spielberg.npz --brief
+
+# the same on Vegas, which it never trained on
+ros2 run f1tenth_rl evaluate_ppo --weights ... --starts 8 --laps 1 --brief \
+    --map /opt/f1tenth_gym/gym/f110_gym/envs/maps/vegas --start 12.87 -7.45 0.0
+
+# retrain from scratch (builds a larger image with PyTorch)
+docker compose run --rm train
+```
+
 ## Test results
 
 `docker compose run --rm test` runs all of this. Lap times are from one run on
@@ -221,6 +290,8 @@ a 4 core cloud VM and vary by a few tenths of a second between runs.
 | Same run without AEB | The scenario really is a crash | Hits the wall, as expected |
 | Pure pursuit lap with AEB in the loop | No false triggers | Clean lap |
 | Centerline vs racing line in the simulator | Two clean laps of Spielberg on each, racing line must be faster | 48.9 s vs 46.4 s |
+| `f1tenth_rl` pytest | Observation, lap counting, the NumPy network against PyTorch's outputs, and the shipped policy driving 8 starts of 2 laps in the bare simulator | 14 tests pass |
+| PPO driver in the simulator through ROS | Two clean laps of Spielberg, lidar only | 42.2 s |
 
 "Clean" is judged from the map, not by the controller: the test tracks the
 car's body outline against the occupancy grid for the whole lap and fails on
@@ -296,6 +367,13 @@ Not verified:
   and clipped a wall in the simulator, which is why the default is 0.6 m. The
   understeer correction is derived from the simulator's tyre model and would
   have to be measured again on a real car.
+- **The PPO driver only works on Spielberg.** See
+  [What it did not learn](#what-it-did-not-learn). It is also the least
+  explainable controller here: it passes its tests, but nothing proves it
+  will not crash from a state the tests did not visit.
+- **Retraining is not run in CI.** CI tests the shipped policy. The `train`
+  image is not built there (it downloads PyTorch), and a retrained policy will
+  not be bit-identical: the seed is fixed, but thread timing still varies.
 - **The racing line is generated and tested on one circuit**, Spielberg. The
   optimiser's unit tests use two small drawn tracks, but no other real map.
 - **Follow the gap needs a closed circuit.** The Levine map has open-ended
@@ -316,9 +394,11 @@ src/
   pure_pursuit_cpp/       same layout, plus the offline replay tool
   f1tenth_raceline/       f1tenth_raceline/ (Python optimiser)  include/ + src/ (C++ follower)
                           config/ (Spielberg lines)  test/ (gtest + pytest)
+  f1tenth_rl/             f1tenth_rl/ (environment, training, NumPy policy, ROS node)
+                          config/ (trained policy)  test/ (pytest)
   f1tenth_bringup/        launch/  config/  test/  and the Python tools
 docker/                   Dockerfile, entrypoint, test runner
-docker-compose.yml        test, benchmark, sim + noVNC
+docker-compose.yml        test, benchmark, train, sim + noVNC
 .github/workflows/ci.yml  colcon build and unit tests, then Docker and simulator tests
 ```
 

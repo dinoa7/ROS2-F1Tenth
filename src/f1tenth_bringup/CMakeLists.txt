@@ -20,6 +20,8 @@ if(BUILD_TESTING)
   ament_add_pytest_test(sim_closed_loop test/test_sim_closed_loop.py TIMEOUT 900)
   # Two flying laps of Spielberg on each of two lines, about four minutes.
   ament_add_pytest_test(sim_raceline test/test_sim_raceline.py TIMEOUT 600)
+  # Two laps of Spielberg with the PPO driver through ROS, about two minutes.
+  ament_add_pytest_test(sim_ppo test/test_sim_ppo.py TIMEOUT 400)
 endif()
 
 ament_package()

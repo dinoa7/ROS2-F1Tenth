@@ -3,6 +3,7 @@
 #   docker compose run --rm test        build, then run every test headless
 #   docker compose up sim novnc         simulator with RViz at http://localhost:8080/vnc.html
 #   docker compose run --rm benchmark   Python vs C++ pure pursuit latency
+#   docker compose run --rm train       retrain the PPO driver (downloads PyTorch, about 45 min on 4 cores)
 services:
   # Headless: unit tests, parity test and the closed-loop simulator tests.
   test:
@@ -20,6 +21,19 @@ services:
       dockerfile: docker/Dockerfile
       target: headless
     command: ros2 run f1tenth_bringup pure_pursuit_benchmark
+
+  # Retrains the PPO driver from scratch and writes ./rl_output/ppo_spielberg.npz.
+  # Copy that over src/f1tenth_rl/config/ppo_spielberg.npz to use it.
+  train:
+    image: f1tenth-stack:train
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: train
+    shm_size: 1gb
+    volumes:
+      - ./rl_output:/rl_output
+    command: ros2 run f1tenth_rl train_ppo --output /rl_output/ppo_spielberg.npz
 
   # Simulator with RViz, viewed in a browser through noVNC. Open a shell with
   #   docker compose exec sim bash

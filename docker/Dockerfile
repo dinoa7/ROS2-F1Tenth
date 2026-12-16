@@ -3,6 +3,7 @@
 # Targets:
 #   headless  simulator bridge + this workspace, no GUI. Used by CI and tests.
 #   desktop   adds RViz and the map server for the noVNC setup in compose.
+#   train     adds Stable-Baselines3 and PyTorch, only needed to retrain the PPO driver.
 #
 # Build from the repository root:
 #   docker build -f docker/Dockerfile --target headless -t f1tenth-stack .
@@ -54,3 +55,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-humble-teleop-twist-keyboard \
         tmux \
     && rm -rf /var/lib/apt/lists/*
+
+# --- train: everything in headless plus the reinforcement learning libraries.
+# Driving with the trained policy does not need these (it runs on NumPy), so
+# they stay out of the other images. numpy is held at the version f1tenth_gym
+# was installed with.
+FROM headless AS train
+RUN pip3 freeze | grep -i '^numpy==' > /tmp/constraints.txt \
+    && pip3 install --no-cache-dir -c /tmp/constraints.txt "stable-baselines3>=2.3,<2.5"

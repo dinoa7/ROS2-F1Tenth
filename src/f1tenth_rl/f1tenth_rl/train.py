@@ -1,9 +1,14 @@
 """Train the PPO driver and export it for the NumPy policy.
 
     ros2 run f1tenth_rl train_ppo --output ./ppo_spielberg.npz
+    ros2 run f1tenth_rl train_ppo --observation map --output ./ppo_spielberg_map.npz
 
 Trains on Spielberg by default. Pass --track more than once to train on
 several tracks at the same time.
+
+A checkpoint is written every --checkpoint-every decisions as
+<output>_<decisions>.npz. Score them with evaluate_ppo before choosing one:
+the last policy is not always the best.
 
 Needs stable-baselines3 (and so PyTorch), which the normal image does not
 have: use `docker compose run --rm train`.
@@ -16,7 +21,7 @@ import time
 
 import numpy as np
 
-from f1tenth_rl.observation import DriverConfig
+from f1tenth_rl.observation import DriverConfig, MAP_CONFIG
 
 SPIELBERG_MAP = '/sim_ws/src/f1tenth_gym_ros/maps/Spielberg_map'
 # (map path without extension, a pose on the track: x, y, yaw)
@@ -62,6 +67,8 @@ def main(argv=None):
     parser.add_argument('--track', nargs=4, action='append', metavar=('MAP', 'X', 'Y', 'YAW'),
                         help='map path without extension and a pose on the track; '
                              'repeat for several tracks (default: Spielberg)')
+    parser.add_argument('--observation', choices=('lidar', 'map'), default='lidar',
+                        help="'map' also tells the policy where it is on the track")
     parser.add_argument('--steps', type=int, default=3_000_000, help='decisions to train for')
     parser.add_argument('--envs', type=int, default=8, help='simulators run in parallel')
     parser.add_argument('--seed', type=int, default=0)
@@ -79,7 +86,7 @@ def main(argv=None):
     tracks = [(t[0], float(t[1]), float(t[2]), float(t[3])) for t in args.track] \
         if args.track else DEFAULT_TRACKS
     centerlines = [centerline_from_map(*track) for track in tracks]
-    config = DriverConfig()
+    config = MAP_CONFIG if args.observation == 'map' else DriverConfig()
 
     def factory(rank):
         # The parallel simulators are shared out evenly between the tracks.
@@ -104,12 +111,12 @@ def main(argv=None):
     started = time.time()
     stem = os.path.splitext(args.output)[0]
 
-    def save(tag, steps):
-        observations = env.reset()
+    def save(tag, steps, observations):
         export(model, f'{stem}{tag}.npz', np.asarray(observations), {
             'steps': int(steps), 'seed': args.seed,
             'tracks': [os.path.basename(t[0]) for t in tracks],
-            'beams': config.beams, 'max_speed': config.max_speed})
+            'beams': config.beams, 'max_speed': config.max_speed,
+            'observation': args.observation, 'lookahead': list(config.lookahead)})
 
     class Report(BaseCallback):
         def __init__(self):
@@ -130,10 +137,13 @@ def main(argv=None):
                 }), flush=True)
             if self.num_timesteps >= self.next_checkpoint:
                 self.next_checkpoint += args.checkpoint_every
-                torch.save(self.model.policy.state_dict(), f'{stem}_{self.num_timesteps}.pt')
+                # Training is not monotonic: a later policy can be worse than an
+                # earlier one. Every checkpoint is a complete, drivable policy,
+                # so score them with evaluate_ppo and keep the best.
+                save(f'_{self.num_timesteps}', self.num_timesteps, self.model._last_obs)
 
     model.learn(total_timesteps=args.steps, callback=Report())
-    save('', args.steps)
+    save('', args.steps, env.reset())
     env.close()
     print(f'wrote {args.output}')
     return 0

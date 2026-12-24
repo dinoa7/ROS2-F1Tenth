@@ -10,12 +10,15 @@ import os
 import numpy as np
 import pytest
 
-from f1tenth_rl.observation import build_observation, downsample_scan, DriverConfig, to_command
+from f1tenth_rl.observation import (
+    build_observation, config_for, downsample_scan, DriverConfig, MAP_CONFIG, to_command,
+    TrackView)
 from f1tenth_rl.policy import NumpyPolicy, reference_cases
 from f1tenth_rl.progress import Progress
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEIGHTS = os.path.join(os.path.dirname(HERE), 'config', 'ppo_spielberg.npz')
+MAP_WEIGHTS = os.path.join(os.path.dirname(HERE), 'config', 'ppo_spielberg_map.npz')
 RACELINE_CONFIG = os.path.join(
     os.path.dirname(os.path.dirname(HERE)), 'f1tenth_raceline', 'config')
 SPIELBERG = '/sim_ws/src/f1tenth_gym_ros/maps/Spielberg_map'
@@ -66,6 +69,56 @@ def test_command_scaling_and_clipping():
     assert to_command([1.0, 1.0]) == pytest.approx((config.max_steering, config.max_speed))
     assert to_command([-1.0, 0.0]) == pytest.approx((-config.max_steering, 4.5))
     assert to_command([5.0, 9.0]) == pytest.approx((config.max_steering, config.max_speed))
+
+
+# --- map position ----------------------------------------------------------
+
+def test_track_features_on_a_circle():
+    # Counter-clockwise circle of radius 10: the track always bends left.
+    view = TrackView(circle())
+    on_line = view.features(10.0, 0.0, math.pi / 2.0)
+    assert on_line[0] == pytest.approx(0.0, abs=0.02)
+    assert on_line[1] == pytest.approx(0.0, abs=0.02)
+    # d metres ahead the track has turned d / radius radians to the left.
+    expected = np.array(MAP_CONFIG.lookahead) / 10.0 / math.pi
+    assert on_line[2:] == pytest.approx(expected, abs=0.02)
+
+
+def test_track_features_offset_and_heading_signs():
+    view = TrackView(circle())
+    inside = view.features(9.4, 0.0, math.pi / 2.0)      # left of a left-hand bend
+    outside = view.features(10.6, 0.0, math.pi / 2.0)
+    assert inside[0] == pytest.approx(0.6 / MAP_CONFIG.max_offset, abs=0.02)
+    assert outside[0] == pytest.approx(-0.6 / MAP_CONFIG.max_offset, abs=0.02)
+    turned_left = view.features(10.0, 0.0, math.pi / 2.0 + 0.3)
+    assert turned_left[1] == pytest.approx(0.3 / (math.pi / 2.0), abs=0.02)
+    far_off = view.features(30.0, 0.0, -math.pi / 2.0)
+    assert np.all(np.abs(far_off) <= 1.0)                # clipped
+
+
+def test_track_features_wrap_across_the_start_line():
+    view = TrackView(circle())
+    angle = -0.05                                         # just before the start line
+    features = view.features(10.0 * math.cos(angle), 10.0 * math.sin(angle),
+                             angle + math.pi / 2.0)
+    expected = np.array(MAP_CONFIG.lookahead) / 10.0 / math.pi
+    assert features[2:] == pytest.approx(expected, abs=0.02)
+
+
+def test_map_observation_layout_and_config_lookup():
+    features = np.linspace(-1.0, 1.0, MAP_CONFIG.track_size)
+    observation = build_observation(np.full(1080, 2.0), 4.0, [0.5, -0.25], MAP_CONFIG, features)
+    assert observation.shape == (MAP_CONFIG.observation_size,) == (123,)
+    assert observation[109:111] == pytest.approx([0.5, -0.25])
+    assert observation[111:] == pytest.approx(features)
+    assert config_for(111) == DriverConfig()
+    assert config_for(123) == MAP_CONFIG
+    with pytest.raises(ValueError):
+        config_for(7)
+    with pytest.raises(ValueError):      # the map driver cannot run without its position
+        build_observation(np.full(1080, 2.0), 4.0, [0.0, 0.0], MAP_CONFIG)
+    with pytest.raises(ValueError):
+        build_observation(np.full(1080, 2.0), 4.0, [0.0, 0.0], DriverConfig(), features)
 
 
 # --- progress --------------------------------------------------------------
@@ -120,12 +173,13 @@ def test_policy_rejects_bad_shapes():
         policy.act(np.zeros(5))
 
 
-def test_shipped_policy_matches_pytorch():
+@pytest.mark.parametrize('weights, config', [(WEIGHTS, DriverConfig()), (MAP_WEIGHTS, MAP_CONFIG)])
+def test_shipped_policy_matches_pytorch(weights, config):
     """The exporter saved what PyTorch computed for some observations. The
     NumPy forward pass used on the car has to give the same actions."""
-    policy = NumpyPolicy.load(WEIGHTS)
-    assert policy.observation_size == DriverConfig().observation_size
-    observations, actions = reference_cases(WEIGHTS)
+    policy = NumpyPolicy.load(weights)
+    assert policy.observation_size == config.observation_size
+    observations, actions = reference_cases(weights)
     assert len(observations) >= 4
     for observation, action in zip(observations, actions):
         assert policy.act(observation) == pytest.approx(action, abs=1e-5)
@@ -149,8 +203,8 @@ def test_shipped_policy_steers_away_from_a_near_wall():
 
 # --- the shipped policy, driving -------------------------------------------
 
-@pytest.fixture(scope='module')
-def spielberg_result():
+@pytest.fixture(scope='module', params=['lidar', 'map'])
+def spielberg_result(request):
     try:
         import gym  # noqa: F401
         import f110_gym  # noqa: F401
@@ -164,8 +218,10 @@ def spielberg_result():
     from f1tenth_rl.evaluate import evaluate
     from f1tenth_rl.train import load_centerline
     centerline = load_centerline(os.path.join(RACELINE_CONFIG, 'spielberg_centerline.csv'))
-    result = evaluate(NumpyPolicy.load(WEIGHTS), SPIELBERG, centerline, starts=8, laps=2)
-    print(f"\nppo_gym_spielberg: { {k: v for k, v in result.items() if k != 'episodes'} }")
+    weights = MAP_WEIGHTS if request.param == 'map' else WEIGHTS
+    result = evaluate(NumpyPolicy.load(weights), SPIELBERG, centerline, starts=8, laps=2)
+    brief = {k: v for k, v in result.items() if k != 'episodes'}
+    print(f"\nppo_gym_spielberg[{request.param}]: {brief}")
     return result
 
 

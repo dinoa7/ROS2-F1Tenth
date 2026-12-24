@@ -9,7 +9,7 @@ the steering, with a one-off penalty for a crash.
 """
 import numpy as np
 
-from f1tenth_rl.observation import build_observation, DriverConfig, to_command
+from f1tenth_rl.observation import build_observation, DriverConfig, to_command, TrackView
 from f1tenth_rl.progress import Progress
 
 
@@ -24,6 +24,8 @@ class RaceCore:
             'f110_gym:f110-v0', map=map_path, map_ext=map_ext, num_agents=1)
         self.config = config
         self.progress = Progress(centerline)
+        # Only the map-position driver is told where it is on the track.
+        self.track = TrackView(centerline, config) if config.lookahead else None
         self.action_repeat = action_repeat       # simulator steps (10 ms) per decision
         self.max_steps = max_steps
         self.crash_penalty = crash_penalty
@@ -35,9 +37,12 @@ class RaceCore:
         self.state = None
 
     def _observe(self):
+        features = None
+        if self.track is not None:
+            features = self.track.features(*self.position, float(self.state['poses_theta'][0]))
         return build_observation(
             self.state['scans'][0], self.state['linear_vels_x'][0], self.last_action,
-            self.config)
+            self.config, features)
 
     @property
     def position(self):
